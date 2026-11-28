@@ -10,25 +10,25 @@
 
 ;; Deviation for each note (abs error)
 (defn calculate-deviations
-      [expected played]
-      (map (fn [e p] (abs (- e p)))
-           expected
-           played))
+  [expected played]
+  (map (fn [e p] (abs (- e p)))
+       expected
+       played))
 
 ;;Evaluates the rhythm based on a given tolerance
 (defn evaluate-rhythm
-      [expected played tolerance]
-      (let [differences (calculate-deviations expected played)
-            average (double (/ (reduce + differences) (count differences)))]
-           (if (<= average tolerance)
-             (str "Rhythm is accurate. Average deviations: "  average " ms")
-             (str "Rhythm is inaccurate. Average deviation: " average " ms"))))
+  [expected played tolerance]
+  (let [differences (calculate-deviations expected played)
+        average (double (/ (reduce + differences) (count differences)))]
+    (if (<= average tolerance)
+      (str "Rhythm is accurate. Average deviations: " average " ms")
+      (str "Rhythm is inaccurate. Average deviation: " average " ms"))))
 
 (defn normalize-rhythm [rhythm-vector]
   (if (empty? rhythm-vector)
-       []
-       (let [first-time (first rhythm-vector)]
-         (mapv #(- % first-time) rhythm-vector))))          ;;first strike always begins at 0
+    []
+    (let [first-time (first rhythm-vector)]
+      (mapv #(- % first-time) rhythm-vector))))             ;;first strike always begins at 0
 
 
 (defn generate-metronome-rhythm [bpm beats-per-mesure total-measuures]
@@ -83,12 +83,24 @@
                      (let [filename (.getName file)
                            composer (.getName (.getParentFile file))
                            song-key (keyword (clojure.string/replace filename #"\.mid$" ""))]
-                       (assoc acc song-key {:title filename
-                                            :composer composer
-                                            :path (.getAbsolutePath file)
+                       (assoc acc song-key {:title       filename
+                                            :composer    composer
+                                            :path        (.getAbsolutePath file)
                                             :default-bpm 120})))
                    {}))
       (do (println "Folder doesn't exist") {}))))
+
+
+(defn midi-song-rhythm
+  ([songs song-key]
+   (midi-song-rhythm songs song-key (:default-bpm (get songs song-key) 120)))
+  ([songs song-key bpm]
+   (let [song (get songs song-key)]
+     (if-let [path (:path song)]
+       (parse-midi-to-rhythm path bpm)
+       (do
+         (println "Song not found:" song-key)
+         [])))))
 
 
 (defn start-listening []
@@ -215,7 +227,7 @@
                     (.build))
         response (.send client request (HttpResponse$BodyHandlers/ofString))]
     {:status (.statusCode response)
-     :body (.body response)}))
+     :body   (.body response)}))
 
 (defn ask-ai-agent
   ([expected played deviation]
@@ -235,6 +247,27 @@
 ;              32.5
 ;              "http://localhost:1235/v1/chat/completions"
 ;              "google/gemma-4-e2b")
+
+
+(defn start-metronome-practise [bpm beats-per-measure total-measures]
+  (let [expected (generate-metronome-rhythm bpm beats-per-measure total-measures)
+        line (start-listening)
+        stream (read-audio-stream line)]
+    {:bpm      bpm
+     :expected expected
+     :line     line
+     :stream   stream}))
+
+
+(defn start-midi-practise [songs song-key bpm]
+  (let [expected (midi-song-rhythm songs song-key bpm)
+        line (start-listening)
+        stream (read-audio-stream line)]
+    {:song-key song-key
+     :bpm      bpm
+     :expected expected
+     :line     line
+     :stream   stream}))
 
 
 (defn stop-and-evaluate [line expected tolerance filename]
@@ -260,25 +293,31 @@
            (map read-string)
            vec))
     (catch java.io.FileNotFoundException e
-           (println  "File is not found: " (.getMessage e))
+      (println "File is not found: " (.getMessage e))
       [])
     (catch Exception e
       (println "ERROR during reading file: " (.getMessage e))
       [])))
 
-;;(def all-songs (discover-midi-songs "midi"))
-;;(def current-expected-rhythm (parse-midi-to-rhythm (:path (:bach_846 all-songs)) 120))
 
-;;(def loaded-data (load-dataSset "dataset.edn"))
-;;(map :played loaded-data)
 
 ;;(def current-expected-rhythm (generate-metronome-rhythm 120 3 10))
 ;;(def line (start-listening))
 ;;(def stream (read-audio-stream line))
 ;;(stop-and-evaluate line current-expected-rhythm 400 "dataset.edn")
 
-;;AI AGENT
 ;;(def expected (generate-metronome-rhythm 120 4 1))
 ;;(def line (start-listening))
 ;;(def stream (read-audio-stream line))
 ;;(stop-and-evaluate line expected 150 "dataset.edn")
+
+
+;;Metronome practise
+;;(def session (start-metronome-practise 60 4 3))
+;;(stop-and-evaluate (:line session) (:expected session) 250 "dataset.edn")
+
+
+;;MIDI practise
+;;(def songs (discover-midi-songs "midi"))
+;;(def session (start-midi-practise songs :bach_846 60))
+;;(stop-and-evaluate (:line session) (:expected session) 250 "dataset.edn")
