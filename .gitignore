@@ -1,2 +1,4 @@
 src/piano_trainer/proba.clj
 dataset.edn
+ml-python/parsed_sessions.json
+ml-python/__pycache__
