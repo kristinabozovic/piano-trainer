@@ -15,13 +15,18 @@
        expected
        played))
 
+(defn compute-average-deviation [expected played]
+  (let [diffs (calculate-deviations expected played)]
+    (if (seq diffs)
+      (/ (reduce + diffs) (* 1.0 (count diffs)))
+      0.0)))
+
 ;;Evaluates the rhythm based on a given tolerance
 (defn evaluate-rhythm
   [expected played tolerance]
-  (let [differences (calculate-deviations expected played)
-        average (double (/ (reduce + differences) (count differences)))]
+  (let [average (compute-average-deviation expected played)]
     (if (<= average tolerance)
-      (str "Rhythm is accurate. Average deviations: " average " ms")
+      (str "Rhythm is accurate. Average deviation: " average " ms")
       (str "Rhythm is inaccurate. Average deviation: " average " ms"))))
 
 (defn normalize-rhythm [rhythm-vector]
@@ -31,11 +36,41 @@
       (mapv #(- % first-time) rhythm-vector))))             ;;first strike always begins at 0
 
 
+(defn rhythm-gaps [rhythm]
+  (map - (rest rhythm) rhythm))
+
+(defn median [numbers]
+  (let [sorted (vec (sort numbers))]
+    (nth sorted (quot (count sorted) 2))))
+
+(defn typical-interval [rhythm]
+  (if (< (count rhythm) 2)
+    500
+    (median (rhythm-gaps rhythm))))
+
 (defn generate-metronome-rhythm [bpm beats-per-mesure total-measuures]
   (let [interval-ms (/ 60000.0 bpm)
         total-beats (* beats-per-mesure total-measuures)]
     ;;retrun array ms for every beats grouped by measure
     (mapv #(int (* % interval-ms)) (range total-beats))))
+
+;;for each expected beat looking for the nearest played note
+(defn distance [a b]
+  (abs (- a b)))
+
+(defn closest-played [beat played]
+  (apply min-key #(distance % beat) played))
+
+(defn match-beats [expected played]
+  (mapv #(closest-played % played) expected))
+
+;;expected beats until the moment when playing is stopped
+(defn beats-until [expected last-time]
+  (vec (filter #(<= % last-time)  expected)))
+
+(defn expected-to-compare [norm-expected norm-played]
+  (let [last-time (+ (last norm-played) (/ (typical-interval norm-expected) 2))]
+    (beats-until norm-expected last-time)))
 
 (defn load-midi-sequence [filepath]
   (MidiSystem/getSequence (io/file filepath)))
@@ -129,12 +164,56 @@
 (def session-start-time (atom nil))
 (def recorded-rhythm (atom []))
 
-(defn read-audio-stream [^TargetDataLine line]
+
+(defn print-levels [seconds]
+  (let [line (start-listening)
+        buffer (byte-array 1024)
+        end (+ (System/currentTimeMillis) (* 1000 seconds))]
+    (while (< (System/currentTimeMillis) end)
+      (let [bytes-read (.read line buffer 0 1024)]
+        (println (bytes-to-max-amplitude buffer bytes-read))))
+    (.close line)))
+
+
+(def noise-threshold 200)
+(def jump-ratio 1.3)
+(def history-size 4)
+
+(defn add-to-history [history amplitude]
+  (vec (take-last history-size (conj history amplitude))))
+
+(defn loud-enough? [amplitude]
+  (> amplitude noise-threshold))
+
+(defn sudden-jump? [amplitude history]
+  (> amplitude (* jump-ratio (max (apply min history) 1))))
+
+(defn cooldown-passed? [now last-hit cooldown-ms]
+  (> (- now last-hit) cooldown-ms))
+
+(defn note-onset? [amplitude history now last-hit cooldown-ms]
+  (and (loud-enough? amplitude)
+       (sudden-jump? amplitude history)
+       (cooldown-passed? now last-hit cooldown-ms)))
+
+;;cooldown mustn't be longer than space between notes
+(defn cooldown-for-interval [interval-ms]
+  (min 250 (* 0.7 interval-ms)))
+
+(defn past-warmup? [relative-time]
+  (> relative-time 2000))                                   ;;ignore first 2sec
+
+(defn record-hit! [relative-time amplitude]
+  (swap! recorded-rhythm conj relative-time)
+  (println "Note detected. Time: " relative-time "ms, Amplitude: " amplitude))
+
+
+
+(defn read-audio-stream [^TargetDataLine line cooldown-ms]
   (let [buffer-size 1024
         buffer (byte-array buffer-size)
-        cooldown-ms 250
         last-hit-time (atom 0)
-        previous-amplitude (atom 0)]                        ;;for jump measurement
+        amplitude-history (atom [0])]
 
     (reset! session-start-time (System/currentTimeMillis))
     (reset! recorded-rhythm [])
@@ -145,34 +224,32 @@
         (while (.isOpen line)
           (let [bytes-read (.read line buffer 0 buffer-size)]
             (when (> bytes-read 0)
-              ;;izracunavanje jacine zvuka iz 16bitnog uzorka
+              ;;computing sound's strength from 16bit sample
               (let [max-amplitude (bytes-to-max-amplitude buffer bytes-read)
-                    current-time (System/currentTimeMillis)
-                    amplitude-jump (- max-amplitude @previous-amplitude)]
-
-                (reset! previous-amplitude max-amplitude)
-                (when (and (or (> max-amplitude 200) (> amplitude-jump 100))
-                           (> (- current-time @last-hit-time) cooldown-ms))
+                    history @amplitude-history
+                    current-time (System/currentTimeMillis)]
+                (swap! amplitude-history add-to-history max-amplitude)
+                (when (note-onset? max-amplitude history current-time @last-hit-time cooldown-ms)
                   ;;noting time of impact relative to the start
                   (let [relative-time (- current-time @session-start-time)]
-                    (when (> relative-time 2000)
-                      (reset! last-hit-time current-time)   ;;ifnore first 2sec
-                      (swap! recorded-rhythm conj relative-time)
-                      (println "Note detected. Time: " relative-time "ms, Amplitude: " max-amplitude ", Jump: " amplitude-jump))))))))
+                    (when (past-warmup? relative-time)
+                      (reset! last-hit-time current-time)
+                      (record-hit! relative-time max-amplitude))))))))
         (catch Exception e
           (println "ERROR:" (.getMessage e))
           (.printStackTrace e))))))
 
 
-(defn save-session-to-filee [expected played filename]
-  (let [session-data {:timestamp  (System/currentTimeMillis)
-                      :expected   expected
-                      :played     played
-                      :deviations (calculate-deviations expected played)}]
+(defn save-session-to-filee [expected played matched filename label]
+  (let [session-data {:timestamp (System/currentTimeMillis)
+                      :label label
+                      :expected expected
+                      :played played
+                      :matched matched
+                      :deviations (calculate-deviations expected matched)}]
     ;;write to a file in EDN format and move to a new line
     (spit filename (str (pr-str session-data) "\n") :append true)
     (println "Session is successfully saved to a file: " filename)))
-
 
 
 
@@ -194,7 +271,7 @@
 (defn build-chat-request-body [model-name prompt]
   (str "{\"model\":\"" (escape-json-str model-name) "\","
        "\"messages\":[{\"role\":\"user\",\"content\":\"" (escape-json-str prompt) "\"}],"
-       "\"max-tokens\":140,"
+       "\"max_tokens\":140,"
        "\"temperature\":0.5}"))
 
 (defn extract-assistent-content [response-body]
@@ -212,11 +289,6 @@
               (str/replace "\\\"" "\"")
               (str/replace "\\\\" "\\")))))))
 
-(defn compute-average-deviation [expected played]
-  (let [diffs (calculate-deviations expected played)]
-    (if (seq diffs)
-      (/ (reduce + diffs) (* 1.0 (count diffs)))
-      0.0)))
 
 (defn post-chat-completion [api-url json-body]
   (let [client (.build (HttpClient/newBuilder))
@@ -249,10 +321,16 @@
 ;              "google/gemma-4-e2b")
 
 
+(def intro-notes 32)
+
+(defn intro-interval [rhythm]
+  (typical-interval (take intro-notes rhythm)))
+
 (defn start-metronome-practise [bpm beats-per-measure total-measures]
   (let [expected (generate-metronome-rhythm bpm beats-per-measure total-measures)
+        cooldown (cooldown-for-interval (intro-interval expected))
         line (start-listening)
-        stream (read-audio-stream line)]
+        stream (read-audio-stream line cooldown)]
     {:bpm      bpm
      :expected expected
      :line     line
@@ -261,8 +339,9 @@
 
 (defn start-midi-practise [songs song-key bpm]
   (let [expected (midi-song-rhythm songs song-key bpm)
+        cooldown (cooldown-for-interval (intro-interval expected))
         line (start-listening)
-        stream (read-audio-stream line)]
+        stream (read-audio-stream line cooldown)]
     {:song-key song-key
      :bpm      bpm
      :expected expected
@@ -270,20 +349,57 @@
      :stream   stream}))
 
 
-(defn stop-and-evaluate [line expected tolerance filename]
-  (.close line)
-  (let [played-count (count @recorded-rhythm)
-        trimmed-expected (vec (take played-count expected))
-        norm-expected (normalize-rhythm trimmed-expected)
-        norm-played (normalize-rhythm @recorded-rhythm)
-        result (evaluate-rhythm norm-expected norm-played tolerance)
-        avg-dev (compute-average-deviation norm-expected norm-played)]
-    (println "RESULT OF PRACTISING:")
-    (println result)
-    (save-session-to-filee norm-expected norm-played filename)
-    (println "\nAI AGENT:")
-    (println (ask-ai-agent norm-expected norm-played avg-dev))
-    result))
+;;predict for tempo played by user,
+;; factor-how much is my space between notes longer than expected
+(defn tempo-factor [norm-expected norm-played]
+  (if (< (count norm-played) 2)
+    1.0
+    (/ (typical-interval norm-played) (double (typical-interval (take (count norm-played) norm-expected))))))
+
+(defn scale-to-player [expected factor]
+  (mapv #(Math/round (double (* % factor))) expected))
+
+(defn tempo-percent [factor]
+  (Math/round (double (* 100 (- (/ 1.0 factor) 1)))))
+
+(defn tempo-report [factor]
+  (let [percent (tempo-percent factor)]
+    (cond
+      (> percent 3) (str "Tempo: you played " percent "% faster than the chosen tempo.")
+      (< percent -3) (str "Tempo: you played " (- percent) "% slower than the chosen tempo.")
+      :else "Tempo: you kept the chosen tempo.")))
+
+;;if tempo is >2x faster/slower
+(defn plausible-tempo? [factor]
+  (< 0.5 factor 2.0))
+
+(defn tempo-warning [factor]
+  (when-not (plausible-tempo? factor)
+    "WARNING: Tempo is too different from the chosen one."))
+
+(defn stop-and-evaluate
+  ([line expected tolerance filename]
+   (stop-and-evaluate line expected tolerance filename nil))
+  ([line expected tolerance filename label]
+   (.close line)
+   (if (empty? @recorded-rhythm)
+     (println "No notes were detected.")
+     (let [norm-played (normalize-rhythm @recorded-rhythm)
+           factor (tempo-factor (normalize-rhythm expected) norm-played)
+           scaled-expected (scale-to-player (normalize-rhythm expected) factor)
+           norm-expected (expected-to-compare scaled-expected norm-played)
+           matched (match-beats norm-expected norm-played)
+           result (evaluate-rhythm norm-expected matched tolerance)
+           avg-dev (compute-average-deviation norm-expected matched)]
+       (println "RESULT OF PRACTISING:")
+       (println (tempo-report factor))
+       (when-let [warning (tempo-warning factor)]
+         (println warning))
+       (println result)
+       (save-session-to-filee norm-expected norm-played matched filename label)
+       (println "\nAI AGENT:")
+       (println (ask-ai-agent norm-expected matched avg-dev))
+       result))))
 
 (defn load-dataset [filename]
   (try
@@ -301,17 +417,6 @@
 
 
 
-;;(def current-expected-rhythm (generate-metronome-rhythm 120 3 10))
-;;(def line (start-listening))
-;;(def stream (read-audio-stream line))
-;;(stop-and-evaluate line current-expected-rhythm 400 "dataset.edn")
-
-;;(def expected (generate-metronome-rhythm 120 4 1))
-;;(def line (start-listening))
-;;(def stream (read-audio-stream line))
-;;(stop-and-evaluate line expected 150 "dataset.edn")
-
-
 ;;Metronome practise
 ;;(def session (start-metronome-practise 60 4 3))
 ;;(stop-and-evaluate (:line session) (:expected session) 250 "dataset.edn")
@@ -320,4 +425,7 @@
 ;;MIDI practise
 ;;(def songs (discover-midi-songs "midi"))
 ;;(def session (start-midi-practise songs :bach_846 60))
-;;(stop-and-evaluate (:line session) (:expected session) 250 "dataset.edn")
+;;(stop-and-evaluate (:line session) (:expected session) 150 "dataset.edn" :stable)
+
+;;(def session (start-midi-practise songs :mz_545_1 120))
+;(stop-and-evaluate (:line session) (:expected session) 150 "experiments.edn" :stable)
