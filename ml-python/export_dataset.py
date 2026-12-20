@@ -18,6 +18,11 @@ def parse_edn_vector(line: str, key: str) -> list[float]:
     return values
 
 
+def parse_label(line: str) -> str | None:
+    match = re.search(r":label\s+:([\w-]+)", line)
+    return match.group(1) if match else None
+
+
 def parse_timestamp(line: str) -> int | None:
     match = re.search(r":timestamp\s+(\d+)", line)
     return int(match.group(1)) if match else None
@@ -45,6 +50,7 @@ def load_edn_sessions(edn_path: Path) -> list[dict]:
 
             sessions.append({
                 "session_index": idx,
+                "label": parse_label(line),
                 "timestamp": parse_timestamp(line),
                 "expected": expected,
                 "played": played,
@@ -69,8 +75,9 @@ def inspect_sessions(sessions: list[dict]) -> None:
         avg_dev = sum(devs) / len(devs) if devs else 0.0
         print(
             f"  #{s['session_index']:02d} | "
+            f"label={s['label']}, "
             f"played={len(s['played']):2d}, expected={len(s['expected']):2d}, "
-            f"devs={len(devs):2d}, avg_dev={avg_dev:.1f} ms"
+            f"avg_dev={avg_dev:.1f} ms"
         )
 
 
