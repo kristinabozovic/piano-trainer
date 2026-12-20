@@ -1,4 +1,10 @@
 src/piano_trainer/proba.clj
 dataset.edn
+dataset_old.edn
+experiments.edn
 ml-python/parsed_sessions.json
 ml-python/__pycache__
+.cpcache/
+.nrepl-port
+.idea/
+*.iml
