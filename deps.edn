@@ -1,11 +1,2 @@
 {:deps    {criterium/criterium                   {:mvn/version "0.4.6"}
-           org.uncomplicate/neanderthal-base     {:mvn/version "0.66.1"}
-           org.uncomplicate/neanderthal-openblas {:mvn/version "0.66.1"}
-           org.bytedeco/openblas$windows-x86_64  {:mvn/version "0.3.34-1.5.14"}}
-
- :aliases {:neanderthal
-           {:jvm-opts ["--enable-native-access=ALL-UNNAMED"
-                       "--add-opens=java.base/java.nio=ALL-UNNAMED"
-                       "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
-                       "--add-exports=java.base/sun.nio.ch=ALL-UNNAMED"
-                       "--add-opens=jdk.unsupported/sun.misc=ALL-UNNAMED"]}}}
+           com.microsoft.onnxruntime/onnxruntime {:mvn/version "1.23.0"}}}
