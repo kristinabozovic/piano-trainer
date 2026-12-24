@@ -7,7 +7,7 @@ from export_dataset import load_edn_sessions
 
 BASE_DIR = Path(__file__).resolve().parent
 EDN_FILE = BASE_DIR.parent / "dataset.edn"
-WEIGHTS_FILE = BASE_DIR.parent / "weights.edn"
+ONNX_FILE = BASE_DIR.parent / "rhythm_model.onnx"
 N_HIDDEN = 32
 
 class RhythmNet(nn.Module):
@@ -61,27 +61,22 @@ def check_real_sessions(model):
         print(f" #{session['session_index']:02d} | real: {session['label']:13} | network: {CLASSES[guess]}")
     print(f"Accuracy on real sessions: {accuracy(model, features, labels):.2f}")
 
-def numbers_to_edn(numbers):
-    return "[" + " ".join(f"{float(n):.6f}" for n in numbers) + "]"
+def save_onnx(model, path):
+    model.eval()
+    example_input = torch.zeros(1, N_FEATURES)
+    torch.onnx.export(model, example_input, str(path), input_names=["features"], output_names=["scores"], external_data=False)
+    print(f"\nONNX model saved to {path}")
 
 
-def layer_to_edn(layer):
-    weights = layer.weight.detach().numpy()
-    bias = layer.bias.detach().numpy()
-    rows, cols = weights.shape
-    return (f"{{:rows {rows} :cols {cols}\n"
-            f"  :weights {numbers_to_edn(weights.flatten())}\n"
-            f"  :bias {numbers_to_edn(bias)}}}")
-
-
-def save_weights_to_edn(model, path):
-    classes = " ".join(f'"{c}"' for c in CLASSES)
-    text = (f"{{:classes [{classes}]\n"
-            f" :layer-1 {layer_to_edn(model.layer1)}\n"
-            f" :layer-2 {layer_to_edn(model.layer2)}\n"
-            f" :layer-3 {layer_to_edn(model.layer3)}}}\n")
-    path.write_text(text, encoding="utf-8")
-    print(f"\nWeights saved: {path}")
+def check_onnx(model, path, features):
+    import onnxruntime as ort
+    one_session = features[:1]
+    with torch.no_grad():
+        torch_scores = model(torch.tensor(one_session)).numpy()
+    onnx_session = ort.InferenceSession(str(path))
+    onnx_score = onnx_session.run(None, {"features": one_session})[0]
+    print("PyTorch scores: ", torch_scores.round(4))
+    print("ONNXRuntime scores: ", onnx_score.round(4))
 
 
 if __name__ == "__main__":
@@ -94,8 +89,8 @@ if __name__ == "__main__":
     print(f"\nAccuracy on synthetic dataset: {accuracy(model, x_test, y_test):.2f}")
 
     check_real_sessions(model)
-    save_weights_to_edn(model, WEIGHTS_FILE)
-
+    save_onnx(model, ONNX_FILE)
+    check_onnx(model, ONNX_FILE, x_test)
 #python ml-python/model.py
 
 
