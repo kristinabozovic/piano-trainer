@@ -1,6 +1,7 @@
 (ns piano-trainer.core
   (:require [clojure.string :as str]
-            [clojure.java.io :as io])
+            [clojure.java.io :as io]
+            [piano-trainer.network :as network])
   (:import (javax.sound.sampled AudioSystem TargetDataLine AudioFormat DataLine$Info)
            (javax.sound.midi MidiSystem ShortMessage)
            (java.net.http HttpClient HttpRequest HttpRequest$BodyPublishers HttpResponse HttpResponse$BodyHandlers)
@@ -303,7 +304,7 @@
 
 (defn ask-ai-agent
   ([expected played deviation]
-   (ask-ai-agent expected played deviation "http://localhost:1235/v1/chat/completions" "local-model"))
+   (ask-ai-agent expected played deviation "http://localhost:1235/v1/chat/completions" "google/gemma-4-e2b"))
   ([expected played deviation api-url model-name]
    (try
      (let [prompt (build-agent-prompt expected played deviation)
@@ -313,7 +314,7 @@
          (extract-assistent-content body)
          (str "API HTTP ERROR (" status "): " body)))
      (catch Exception e
-       (str "ERROR during loading with local ai server: " (.getMessage e))))))
+       (str "ERROR during loading with local ai server: " e)))))
 ;;(ask-ai-agent [0 500 1000 1500]
 ;              [0 530 970 1580]
 ;              32.5
@@ -396,6 +397,7 @@
        (when-let [warning (tempo-warning factor)]
          (println warning))
        (println result)
+       (println "Rhythm pattern:" (network/classify norm-played))
        (save-session-to-filee norm-expected norm-played matched filename label)
        (println "\nAI AGENT:")
        (println (ask-ai-agent norm-expected matched avg-dev))
