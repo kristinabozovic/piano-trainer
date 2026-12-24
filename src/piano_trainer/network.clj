@@ -54,3 +54,44 @@
     (vec (concat (map mean chunks) (map spread chunks)))))
 
 
+(def env (OrtEnvironment/getEnvironment))
+
+(defn load-session []
+  (.createSession env model-file (OrtSession$SessionOptions.)))
+
+
+(defn features-to-tensor [features]
+  (OnnxTensor/createTensor env (into-array [(float-array features)])))
+
+(defn network-scores [session features]
+  (with-open [input (features-to-tensor features)
+              result (.run session {"features" input})]
+    (vec (first (.getValue (.get result (int 0)))))))
+
+(defn argmax [scores]
+  (apply max-key #(nth scores %) (range (count scores))))
+
+(defn classify [played]
+  (if (< (count played) min-notes)
+    "too-short"
+    (with-open [session (load-session)]
+      (let [scores (network-scores session (session-features played))]
+        (nth classes (argmax scores))))))
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
